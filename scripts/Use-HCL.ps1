@@ -91,6 +91,14 @@ function Stop-HclProcesses {
     Start-Sleep -Seconds 2
 }
 
+function Assert-OracleDriverReady {
+    $reg = Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Services\VBoxSup' -Name 'Start' -ErrorAction SilentlyContinue
+    $svc = Get-Service -Name 'VBoxSup' -ErrorAction SilentlyContinue
+    if ($null -eq $reg -or $null -eq $reg.Start -or [int]$reg.Start -eq 4 -or -not $svc -or $svc.Status -ne 'Running') {
+        throw 'Oracle VirtualBox kernel drivers are disabled or not running. Enable VBox drivers in Driver Isolation and reboot first.'
+    }
+}
+
 function Test-IsAdmin {
     $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
     $principal = New-Object Security.Principal.WindowsPrincipal($identity)
@@ -121,8 +129,10 @@ Start-Transcript -Path $LogPath -Force | Out-Null
 $origGenPy = $null
 $backupGenPy = $null
 $shimApplied = $false
+$switchedToOracle = $false
 
 try {
+    Assert-OracleDriverReady
     if (-not (Test-Path $ModeScript)) { throw "Mode switch script missing: $ModeScript" }
     if (-not (Test-Path $ShimPath)) { throw "Shim file missing: $ShimPath" }
     $HclDir = Find-HclDir $HclDir
@@ -137,6 +147,7 @@ try {
     $genPy = Get-GenPyFile
     if (-not $genPy) {
         Write-Host 'gen_py cache not found; starting HCL once to generate it...'
+        $switchedToOracle = $true
         & $ModeScript -Mode Oracle
         if ($LASTEXITCODE -ne 0) { throw "Set-VBoxComMode -Mode Oracle failed (exit $LASTEXITCODE). See logs\set-vbox-mode-oracle-*.log" }
         $warm = Start-Process -FilePath $HclPath -WorkingDirectory $HclDir -PassThru
@@ -163,6 +174,7 @@ try {
     }
 
     Write-Host 'Switching VirtualBox COM to Oracle 7.2...'
+    $switchedToOracle = $true
     & $ModeScript -Mode Oracle
     if ($LASTEXITCODE -ne 0) { throw "Set-VBoxComMode -Mode Oracle failed (exit $LASTEXITCODE). See logs\set-vbox-mode-oracle-*.log" }
 
@@ -178,18 +190,22 @@ catch {
     throw
 }
 finally {
-    Stop-HclProcesses
+    if ($switchedToOracle) {
+        Stop-HclProcesses
+    }
     if ($shimApplied -and $backupGenPy -and (Test-Path $backupGenPy) -and -not $KeepShim) {
         Copy-Item -LiteralPath $backupGenPy -Destination $origGenPy -Force
         Write-Host 'gen_py cache restored.'
     }
-    try {
-        Write-Host 'Switching VirtualBox COM back to MuMu...'
-        & $ModeScript -Mode MuMu
-        if ($LASTEXITCODE -ne 0) { Write-Host "WARNING: Set-VBoxComMode -Mode MuMu failed (exit $LASTEXITCODE). See logs\set-vbox-mode-mumu-*.log" }
-        else { Write-Host 'Final mode: MuMu.' }
-    } catch {
-        Write-Host "WARNING: failed to restore MuMu mode: $($_.Exception.Message)"
+    if ($switchedToOracle) {
+        try {
+            Write-Host 'Switching VirtualBox COM back to MuMu...'
+            & $ModeScript -Mode MuMu
+            if ($LASTEXITCODE -ne 0) { Write-Host "WARNING: Set-VBoxComMode -Mode MuMu failed (exit $LASTEXITCODE). See logs\set-vbox-mode-mumu-*.log" }
+            else { Write-Host 'Final mode: MuMu.' }
+        } catch {
+            Write-Host "WARNING: failed to restore MuMu mode: $($_.Exception.Message)"
+        }
     }
     Stop-Transcript | Out-Null
 }

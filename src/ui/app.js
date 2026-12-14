@@ -2,14 +2,19 @@ const pageNames = {
   dashboard: "状态总览",
   ensp: "eNSP 兼容层",
   hcl: "HCL / eNSP 模式",
+  drivers: "驱动隔离",
   settings: "环境设置"
 };
 
 const actions = {
   install: {
     title: "部署 eNSP 兼容层",
-    description: "将执行环境校验、兼容层部署和基础 VM 注册检查。",
-    items: ["检查 eNSP 与 VirtualBox 版本及架构", "备份并部署四个 VBox52.dll 位置", "写入 32 位 COM 配置并检查基础 VM"],
+    description: "将执行环境校验、兼容层部署，并在 VBox 驱动未运行时自动按基线恢复并免重启热启动。",
+    items: [
+      "检查 eNSP 与 VirtualBox 版本及架构",
+      "备份并部署四个 VBox52.dll 位置与 32 位 COM 配置",
+      "若 VBox 内核驱动处于禁用或未运行状态，自动按基线恢复并尝试免重启热启动"
+    ],
     confirm: "确认部署",
     danger: false
   },
@@ -21,10 +26,14 @@ const actions = {
     danger: false
   },
   uninstall: {
-    title: "卸载并恢复原始环境",
-    description: "此操作会移除已部署的兼容层，并尽可能恢复到安装前状态。",
-    items: ["恢复 VBox52.dll 的原始备份", "还原 CLSID 与 VirtualBox 版本快照", "保留 eNSP、VirtualBox、虚拟磁盘和 VM"],
-    confirm: "确认卸载",
+    title: "卸载兼容层并停用 VBox 驱动",
+    description: "移除已部署的兼容层并恢复原始文件，同时将 VirtualBox 驱动设为下次开机不加载（不强行热卸）。",
+    items: [
+      "恢复 VBox52.dll 原始备份与注册表快照（已还原时自动跳过）",
+      "自动保存基线并将 VBox 驱动组置为 Start=4（不强行热卸载内核驱动，下次关机/重启自然生效）",
+      "保留 eNSP、VirtualBox、VM 与网卡桥接绑定，绝不动 VMware、Hyper-V 与 MuMu"
+    ],
+    confirm: "确认卸载并停用",
     danger: true
   },
   hcl: {
@@ -53,6 +62,57 @@ const actions = {
     description: "只读检查 COM 归属、HCL 目录和 eNSP 服务状态。",
     items: ["读取 64 位 VirtualBox COM 版本", "检查 HCL Shim 与运行目录", "检查 MuMuRemoteService 状态"],
     confirm: "查看状态",
+    danger: false
+  },
+  driverstatus: {
+    title: "只读检查驱动状态",
+    description: "只读检查 VirtualBox 5 项服务与 MuMuVMMDrv 的启动类型、运行态及基线状态。",
+    items: ["校验 4 处 eNSP VBox52.dll 与 64 位 COM 归属", "读取 VBox 5 项与 MuMuVMMDrv 的 Start 与运行态", "检查基线文件与待重启状态（零写入）"],
+    confirm: "检查驱动",
+    danger: false
+  },
+  "vboxdrv-off": {
+    title: "停用 VirtualBox 内核驱动（下次开机不加载）",
+    description: "将 Oracle VirtualBox 托管组（5 项）设为禁用（Start=4），不强行热卸载当前内核驱动，风险更低。",
+    items: [
+      "仅将 VBoxSup、VBoxNetLwf、VBoxNetAdp、VBoxUSBMon、VBoxSDS 设为 Start=4",
+      "首次执行自动保存基线至 ProgramData，保留桥接绑定，绝不动 VMware、Hyper-V、COM 与 MuMu",
+      "不强行热卸载内核驱动，下次正常关机或重启后自然不再加载（无需立刻重启）"
+    ],
+    confirm: "确认停用",
+    danger: false
+  },
+  "vboxdrv-on": {
+    title: "恢复并热启动 VirtualBox 驱动",
+    description: "按基线恢复 Oracle VirtualBox 托管组（5 项）启动类型，并自动免重启热启动内核驱动（含桥接）。",
+    items: [
+      "按 driver-baseline.json 恢复 VBox 5 项服务的 Start 值并实时同步至 SCM",
+      "自动热启动 VBoxSup、VBoxUSBMon、VBoxNetAdp 与 VBoxNetLwf，通常无需重启即可开展实验",
+      "不影响 VMware、Hyper-V、64 位 COM 归属与 MuMuVMMDrv"
+    ],
+    confirm: "确认恢复并启动",
+    danger: false
+  },
+  "mumudrv-off": {
+    title: "停用 MuMu 内核驱动（下次开机不加载）",
+    description: "独立将 MuMuVMMDrv 设为禁用（Start=4），不强行热卸载，与 VirtualBox 组和 COM 完全解耦。",
+    items: [
+      "仅将 MuMuVMMDrv 设为 Start=4，不动 MuMuRemoteService 与 64 位 COM 归属",
+      "首次执行自动保存基线至 ProgramData，绝不影响 VMware、Hyper-V 与 VirtualBox",
+      "不强行热卸载内核驱动，下次正常关机或重启后生效"
+    ],
+    confirm: "确认停用",
+    danger: false
+  },
+  "mumudrv-on": {
+    title: "恢复并热启动 MuMu 驱动",
+    description: "按基线恢复 MuMuVMMDrv 启动类型并自动尝试免重启热启动，以便立即使用 MuMu 模拟器。",
+    items: [
+      "仅按 driver-baseline.json 恢复 MuMuVMMDrv 并通过 SCM 热启动",
+      "不动 VirtualBox 5 项服务、VMware、Hyper-V、MuMuRemoteService 与 COM 归属",
+      "热启动成功即可免重启使用 MuMu（若未能热启动再提示重启）"
+    ],
+    confirm: "确认恢复并启动",
     danger: false
   }
 };
@@ -114,7 +174,7 @@ function openAction(name) {
     showToast("另一个操作仍在执行，请等待完成");
     return;
   }
-  if (name === "check" || name === "hclstatus") {
+  if (name === "check" || name === "hclstatus" || name === "driverstatus") {
     runTask(name);
     return;
   }
@@ -213,6 +273,14 @@ const LOG_TRANSLATIONS = [
   [/^COM activation test \(64-bit\):$/, "COM 激活测试（64 位）", "section"],
   [/^COM activation test after restore:$/, "恢复后 COM 激活测试", "section"],
   [/^COM activation test skipped.*$/, "已跳过 COM 激活测试（-SkipComTest）。", "info"],
+  [/^\s*\[set\]\s+(\S+): Start (\d+) -> (\d+)$/, "已更新 $1：Start $2 → $3", "step"],
+  [/^\s*\[skip\]\s+(\S+): Start already (\d+)$/, "已跳过 $1：Start 已为 $2（零写入）", "default"],
+  [/^\s*\[whatif\]\s+(\S+): Start (\d+) -> (\d+)$/, "[预演] $1：Start 将从 $2 改为 $3", "info"],
+  [/^\s*\[whatif\]\s+Would stop idle VBoxSDS \/ VBoxSVC before disabling VBox drivers$/, "[预演] 停用 VBox 驱动前将尝试温和停止空载 VBoxSDS / VBoxSVC", "info"],
+  [/^\s*\[whatif\]\s+Would hot-start (\S+) \(currently (\S+)\)$/, "[预演] 将免重启热启动 $1（当前状态：$2）", "info"],
+  [/^\s*\[running\]\s+(\S+): already Running$/, "已在运行 $1：无需重复启动", "default"],
+  [/^\s*\[started\]\s+(\S+): hot-started without reboot$/, "已免重启热启动 $1：当前运行中", "success"],
+  [/^\s*\[rollback\]\s+(\S+): Start (\d+) -> (\d+)$/, "已回滚 $1：Start $2 → $3", "warning"],
   [/^\s*\[set\]\s+(.+)$/, "已设置：$1", "step"],
   [/^\s*\[unchanged\]\s+(.+)$/, "未变更：$1", "default"],
   [/^\s*\[removed\]\s+(.+)$/, "已移除：$1", "step"],
@@ -312,7 +380,56 @@ const LOG_TRANSLATIONS = [
   [/^VirtualBoxClient\.VirtualBox returned '(.+)', expected '(.+)'\.$/, "VirtualBoxClient.VirtualBox 返回 '$1'，期望 '$2'。", "error"],
   [/^64-bit COM probe process failed.*$/, "64 位 COM 探测进程失败。", "error"],
   [/^Cannot parse 64-bit COM probe output.*$/, "无法解析 64 位 COM 探测输出。", "error"],
-  [/^ProgID not registered$/, "ProgID 未注册", "error"]
+  [/^ProgID not registered$/, "ProgID 未注册", "error"],
+  // Driver Isolation (Set-VBoxDriverState.ps1 / Check.ps1 / Set-VBoxComMode.ps1 / Use-HCL.ps1)
+  [/^=== Set-VBoxDriverState ===$/, "Set-VBoxDriverState · 驱动隔离", "header"],
+  [/^Target\s*:\s*(.+)$/, "目标分组：$1", "default"],
+  [/^Mode\s*:\s*(.+)$/, "操作模式：$1", "default"],
+  [/^Shim state: (ON|MUMU|OFF|BROKEN)$/, "兼容层状态：$1", "default"],
+  [/^Shim DLLs matched: (\d+\/4)$/, "垫片 DLL 校验匹配：$1", "default"],
+  [/^64-bit COM owner: (.+)$/, "64 位 COM 归属：$1", "default"],
+  [/^VBox driver summary: (.+)$/, "VBox 驱动组摘要：$1", "default"],
+  [/^MuMu driver summary: (.+)$/, "MuMu 驱动组摘要：$1", "default"],
+  [/^Driver (\S+): Start=(\S+) \(([^)]+)\) \| State=(\S+)$/, "驱动 $1：Start=$2（$3）· 状态=$4", "default"],
+  [/^Baseline file: not created$/, "基线文件：尚未创建（首次停用时自动采集）", "info"],
+  [/^Baseline file: (.+)$/, "基线文件：$1", "default"],
+  [/^Pending reboot: (True|False)$/, "驱动待重启生效：$1", "default"],
+  [/^OS pending reboot: (True|False)$/, "系统待重启标志：$1", "default"],
+  [/^VBox kernel drivers: Not installed$/, "VBox 内核驱动：未安装", "warning"],
+  [/^VBox kernel drivers: (\d+)\/(\d+) running; Start=(.+)$/, "VBox 内核驱动：$1/$2 运行中（Start=$3）", "default"],
+  [/^MuMu kernel driver: Not installed$/, "MuMu 内核驱动：未安装", "default"],
+  [/^MuMu kernel driver: (.+); Start=(.+)$/, "MuMu 内核驱动：$1（Start=$2）", "default"],
+  [/^Auto resolved VBox target mode: (.+) \(Shim state: (.+)\)$/, "自动模式判定 VBox 目标：$1（兼容层状态：$2）", "info"],
+  [/^Auto mode only applies to VBox group; MuMu group skipped\.$/, "自动模式仅作用于 VBox 组，已跳过 MuMu 组。", "warning"],
+  [/^Auto mode aborted: shim state is BROKEN \((.+)\)\.$/, "自动模式已中止：兼容层处于异常状态（$1），拒绝自动修改驱动。", "warning"],
+  [/^Auto mode skipped: shim state is MUMU.*$/, "自动模式已跳过：当前为 MuMu 模式（64 位 COM 归属 MuMu）。如需停用 Oracle 驱动请显式执行停用操作。", "warning"],
+  [/^\s*Stopping idle VBoxSDS service\.\.\.$/, "正在停止空载 VBoxSDS 服务…", "step"],
+  [/^\s*Waiting for idle VBoxSVC process to exit\.\.\.$/, "正在等待空载 VBoxSVC 进程退出…", "step"],
+  [/^\s*Stopping idle VBoxSVC process\.\.\.$/, "正在温和停止空载 VBoxSVC 进程…", "step"],
+  [/^Would save baseline for (\S+) to: (.+)$/, "[预演] 将保存 $1 基线至：$2", "info"],
+  [/^Baseline saved: (.+)$/, "基线已保存：$1", "success"],
+  [/^All target kernel drivers are running; no reboot required\.$/, "目标内核驱动已全部热启动就绪，无需重启即可直接使用。", "success"],
+  [/^Drivers disabled for next boot: kernel drivers were not hot-unloaded and will stop loading after your next restart\.$/, "已设为下次开机不加载：未强行热卸载内核驱动，下次正常关机或重启后将自动生效。", "info"],
+  [/^Could not hot-start (\S+) \((.+)\); reboot Windows to load it\.$/, "未能免重启热启动 $1（$2）；请重启 Windows 以完成加载。", "warning"],
+  [/^Reboot required: kernel driver changes take effect after system restart\.$/, "需要重启：内核驱动变更将在重启 Windows 后生效（本工具不会自动重启）。", "warning"],
+  [/^Driver state updated successfully\.$/, "驱动隔离状态已更新完成。", "success"],
+  [/^MuMuVMMDrv is not installed; skipped\.$/, "未检测到 MuMuVMMDrv 驱动，已跳过。", "warning"],
+  [/^No managed driver services installed for (\S+); skipped\.$/, "未检测到 $1 组的托管驱动服务，已跳过。", "warning"],
+  [/^Administrator privileges are required \(running with -NoElevate\)\.$/, "需要管理员权限（当前指定了 -NoElevate，已中止）。", "error"],
+  [/^Refusing to build baseline for (\S+): service (\S+) is already Disabled \(Start=4\)\.$/, "拒绝建立 $1 基线：服务 $2 当前已为禁用（Start=4），防污染护栏已拦截（零写入）。", "error"],
+  [/^Refusing to use baseline for (\S+): service (\S+) has invalid Start=(.+) in baseline\.$/, "拒绝使用 $1 基线：基线中服务 $2 的 Start 值无效（$3）。", "error"],
+  [/^Baseline file is corrupt or unreadable \((.+)\): (.+)$/, "基线文件损坏或无法读取（$1）：$2", "error"],
+  [/^Failed to update (\S+): (.+)$/, "更新服务 $1 失败：$2", "error"],
+  [/^Rollback completed after write failure on (\S+)\.$/, "写入 $1 失败，已按逆序完成全部回滚。", "warning"],
+  [/^Rollback failed on (\S+): (.+)$/, "写入 $1 失败且回滚异常：$2", "error"],
+  [/^Oracle VirtualBox kernel drivers are disabled or not running\. Enable VBox drivers in Driver Isolation and reboot first\.$/, "Oracle VirtualBox 内核驱动已停用或未运行。请先在“驱动隔离”页面恢复 VBox 驱动基线并重启 Windows。", "error"],
+  [/^MuMu kernel driver \(MuMuVMMDrv\) is disabled or not running\. Enable MuMu driver in Driver Isolation and reboot before launching MuMu emulator\.$/, "MuMu 内核驱动（MuMuVMMDrv）已停用或未运行。COM 切换已完成，但启动 MuMu 模拟器前需先在“驱动隔离”启用驱动并重启。", "warning"],
+  [/^MuMu COM activation check skipped while MuMuVMMDrv is disabled: (.+)$/, "MuMuVMMDrv 已停用，已跳过 MuMu COM 激活校验：$1", "warning"],
+  [/^Disabling VirtualBox kernel drivers\.\.\.$/, "正在联动停用 VirtualBox 内核驱动…", "section"],
+  [/^Restoring VirtualBox kernel drivers from baseline\.\.\.$/, "正在按基线联动恢复 VirtualBox 内核驱动…", "section"],
+  [/^VirtualBox driver isolation returned exit (\d+)\. Please check Driver Isolation page\.$/, "VirtualBox 驱动停用返回退出码 $1，请前往“驱动隔离”页查看详情。", "warning"],
+  [/^VirtualBox drivers could not be restored automatically \(exit (\d+)\)\. Please check Driver Isolation page\.$/, "未能自动恢复 VirtualBox 驱动（退出码 $1），请前往“驱动隔离”页查看详情。", "warning"],
+  [/^VBoxSup kernel driver is not running yet; skipped VM registration until after reboot\.$/, "VBoxSup 内核驱动尚未加载，已跳过基础 VM 注册检查；请重启 Windows 后生效。", "warning"]
 ];
 
 const LOG_KEY_TRANSLATIONS = {
@@ -322,6 +439,16 @@ const LOG_KEY_TRANSLATIONS = {
   "eNSP_Client PE machine": "eNSP_Client 架构", "eNSP_VBoxServer PE machine": "eNSP_VBoxServer 架构",
   "VirtualBox version": "VirtualBox 版本", "Hypervisor present": "Hypervisor 是否存在",
   "Firmware virtualization": "固件虚拟化",
+  "VBox kernel drivers": "VBox 内核驱动",
+  "MuMu kernel driver": "MuMu 内核驱动",
+  "Shim state": "兼容层状态",
+  "Shim DLLs matched": "垫片 DLL 校验匹配",
+  "64-bit COM owner": "64 位 COM 归属",
+  "VBox driver summary": "VBox 驱动组摘要",
+  "MuMu driver summary": "MuMu 驱动组摘要",
+  "Baseline file": "基线文件",
+  "Pending reboot": "驱动待重启生效",
+  "OS pending reboot": "系统待重启标志",
   "eNSP 32-bit CLSID target": "eNSP 32 位 CLSID 目标",
   "VirtualBox registry 32-bit Version": "注册表 32 位版本",
   "VirtualBox registry 32-bit InstallDir": "注册表 32 位安装目录",
@@ -376,11 +503,34 @@ function renderLine(raw) {
   let forced = null;
   const m = body.match(/^WARNING:\s*(.*)$/);
   if (m) { body = m[1]; forced = "warning"; }
-  const { text, type } = translateLine(body);
+  let text;
+  let type;
+  const errM = !m && body.match(/^ERROR:\s*(.*)$/);
+  if (errM) {
+    const inner = translateLine(errM[1]);
+    text = "错误：" + inner.text;
+    type = "error";
+  } else {
+    const translated = translateLine(body);
+    if (translated.text !== body || translated.type) {
+      text = translated.text;
+      type = translated.type;
+    } else {
+      const km = body.match(/^([A-Za-z][^:]{2,60}):\s(.*)$/);
+      if (km && LOG_KEY_TRANSLATIONS[km[1].trim()]) {
+        text = LOG_KEY_TRANSLATIONS[km[1].trim()] + "：" + translateValue(km[2].trim());
+        type = "default";
+      } else {
+        text = translated.text;
+        type = translated.type;
+      }
+    }
+  }
   const row = document.createElement("div");
   row.className = "log-row log-" + (forced || type || classifyLine(text));
   row.innerHTML = '<i class="log-ico"></i><span class="log-txt">' + escapeHtml(text) + '</span>';
   log.appendChild(row);
+  log.scrollTop = log.scrollHeight;
 }
 
 function isTableSeparator(s) {
@@ -448,7 +598,7 @@ function runTask(name) {
   hostBusy = true;
   setActionsDisabled(true);
   taskCounter += 1;
-  dock.classList.remove("collapsed", "running", "success", "error");
+  dock.classList.remove("collapsed", "running", "success", "error", "warning");
   dock.classList.add("running");
   setText("task-title", action.title);
   setText("task-subtitle", "正在执行真实 PowerShell 操作，请等待 UAC（如有）");
@@ -466,7 +616,7 @@ function completeTask(message, failed = false) {
   const exitCode = failed ? 1 : message.exitCode;
   const hasWarning = !failed && exitCode === 2;
   const isError = failed || (exitCode !== 0 && exitCode !== 2);
-  dock.classList.remove("running", "success", "error");
+  dock.classList.remove("running", "success", "error", "warning");
   dock.classList.add(isError ? "error" : hasWarning ? "warning" : "success");
   setText("task-subtitle", isError ? "操作失败 · 请查看详细输出和 logs 目录" : hasWarning ? "操作完成（有警告）· 详见输出" : "操作完成 · 可以继续选择其他操作");
   if (failed) appendLog(message.message || "桌面桥发生未知错误", "log-success");
@@ -500,21 +650,158 @@ function applySettings(settings, force = false) {
   settingsDirty = false;
 }
 
+const START_TYPE_LABELS = {
+  0: "Boot",
+  1: "System",
+  2: "Auto",
+  3: "Manual",
+  4: "Disabled"
+};
+
+function driverSummaryMeta(summary) {
+  if (summary === "enabled") return { label: "运行中", pill: "status-success", row: "success" };
+  if (summary === "disabled") return { label: "已隔离", pill: "status-neutral", row: "neutral" };
+  if (summary === "pendingReboot") return { label: "待重启生效", pill: "status-warning", row: "warning" };
+  if (summary === "mixed") return { label: "状态混合", pill: "status-warning", row: "warning" };
+  if (summary === "notInstalled") return { label: "未安装", pill: "status-neutral", row: "neutral" };
+  return { label: "未知", pill: "status-neutral", row: "neutral" };
+}
+
+function renderDriverGroup(group, badgeId, baselineId, listId) {
+  const summary = group ? group.summary : "unknown";
+  const meta = driverSummaryMeta(summary);
+  const badge = document.getElementById(badgeId);
+  if (badge) {
+    badge.innerHTML = "<i></i>" + escapeHtml(meta.label);
+    badge.classList.remove("status-success", "status-warning", "status-neutral");
+    badge.classList.add(meta.pill);
+  }
+  setText(baselineId, group && group.baselineExists ? "基线状态：已保存" : "基线状态：首次停用时自动采集");
+  const list = document.getElementById(listId);
+  if (!list) return;
+  const items = (group && Array.isArray(group.items)) ? group.items : [];
+  if (items.length === 0) {
+    list.innerHTML = '<div class="driver-item"><span class="driver-name">未检测到托管驱动项</span></div>';
+    return;
+  }
+  list.innerHTML = items.map(item => {
+    const kindText = item.kind === "kernel" ? "内核驱动" : "用户服务";
+    const hasStart = item.start !== null && item.start !== undefined;
+    const startLabel = hasStart ? `Start=${item.start} (${START_TYPE_LABELS[item.start] || "Unknown"})` : "Start=未安装";
+    const isPendingItem = item.kind === "kernel" && ((item.start === 4 && item.state === "Running") || (hasStart && item.start <= 1 && item.state === "Stopped"));
+    const stateClass = isPendingItem ? "warning" : item.state === "Running" ? "running" : "stopped";
+    const stateText = item.state === "Running" ? "Running" : item.state === "Stopped" ? "Stopped" : item.state === "NotFound" ? "未安装" : (item.state || "未知");
+    return (
+      '<div class="driver-item">' +
+        '<div class="driver-item-left">' +
+          '<span class="driver-name">' + escapeHtml(item.name) + '</span>' +
+          '<span class="driver-kind">' + escapeHtml(kindText) + '</span>' +
+        '</div>' +
+        '<div class="driver-item-right">' +
+          '<span class="driver-start">' + escapeHtml(startLabel) + '</span>' +
+          '<span class="driver-state ' + stateClass + '"><i></i>' + escapeHtml(stateText) + '</span>' +
+        '</div>' +
+      '</div>'
+    );
+  }).join("");
+}
+
+function updateDriversPage(data) {
+  const vbox = data.vboxDrivers || null;
+  const mumu = data.mumuDriver || null;
+  const rebootBanner = document.getElementById("driver-reboot-banner");
+  if (rebootBanner) {
+    rebootBanner.hidden = !data.driverPendingReboot;
+  }
+  const allItems = [
+    ...((vbox && Array.isArray(vbox.items)) ? vbox.items : []),
+    ...((mumu && Array.isArray(mumu.items)) ? mumu.items : [])
+  ];
+  const hasNeedLoad = allItems.some(i => i.kind === "kernel" && i.start !== null && i.start !== undefined && i.start < 4 && i.state === "Stopped");
+  const hasNextBootDisable = allItems.some(i => i.kind === "kernel" && i.start === 4 && i.state === "Running");
+  setText(
+    "driver-reboot-text",
+    hasNeedLoad
+      ? "部分内核驱动已恢复基线但尚未热启动，请重启 Windows 或点击“恢复并热启动”（本工具不会自动重启）。"
+      : hasNextBootDisable
+        ? "已设为下次开机不加载（未强行热卸载内核驱动），下次正常关机或重启后生效，无需立刻重启。"
+        : "当前内核驱动启动项与运行态一致。"
+  );
+
+  renderDriverGroup(vbox, "vbox-driver-badge", "vbox-baseline-status", "vbox-driver-list");
+  renderDriverGroup(mumu, "mumu-driver-badge", "mumu-baseline-status", "mumu-driver-list");
+
+  const vboxMeta = driverSummaryMeta(vbox ? vbox.summary : "unknown");
+  const mumuMeta = driverSummaryMeta(mumu ? mumu.summary : "unknown");
+  setText("compatibility-drivers-detail", `VBox 驱动：${vboxMeta.label} · MuMu 驱动：${mumuMeta.label}`);
+  setText("compatibility-drivers-meta", data.driverPendingReboot ? "待重启" : "VBox / MuMu");
+  setText("quick-drivers-detail", `VBox ${vboxMeta.label} · MuMu ${mumuMeta.label}`);
+
+  const drvStatus = document.getElementById("compatibility-drivers-status");
+  if (drvStatus) {
+    const overallText = data.driverPendingReboot
+      ? "● 待重启"
+      : (vbox && vbox.summary === "disabled")
+        ? "● 已隔离"
+        : (vbox && vbox.summary === "enabled")
+          ? "● 运行中"
+          : `● ${vboxMeta.label}`;
+    drvStatus.textContent = overallText;
+    drvStatus.classList.remove("success", "warning", "neutral");
+    drvStatus.classList.add(data.driverPendingReboot ? "warning" : vboxMeta.row);
+  }
+}
+
 function updateDashboard(data) {
   const version = data.comVersion || "未知";
-  const oracle = version.startsWith("7.2");
-  const mumu = version === "6.1.36_OSE";
+  const comOwner = data.comOwner || "";
+  const oracle = comOwner ? comOwner === "Oracle" : version.startsWith("7.2");
+  const mumu = comOwner ? comOwner === "MuMu" : version === "6.1.36_OSE";
+  const vboxSummary = data.vboxDrivers ? data.vboxDrivers.summary : "";
+  const mumuDrvSummary = data.mumuDriver ? data.mumuDriver.summary : "";
+  const vboxDrvDisabled = vboxSummary === "disabled";
+  const vboxDrvPending = vboxSummary === "pendingReboot";
+  const mumuDrvDisabled = mumuDrvSummary === "disabled";
+  const mumuDrvPending = mumuDrvSummary === "pendingReboot";
+
   setText("metric-com-value", oracle ? "Oracle" : mumu ? "eNSP" : "异常");
-  setText("metric-com-detail", oracle ? "VirtualBox 7.2 服务" : mumu ? "eNSP VMM 6.1 服务" : version);
+  setText(
+    "metric-com-detail",
+    oracle
+      ? (vboxDrvDisabled ? "VirtualBox 7.2 · 驱动已停用" : vboxDrvPending ? "VirtualBox 7.2 · 待重启生效" : `VirtualBox ${version}`)
+      : mumu
+        ? (mumuDrvDisabled ? "MuMu VMM 6.1 · 驱动已停用" : mumuDrvPending ? "MuMu VMM 6.1 · 待重启生效" : "eNSP VMM 6.1 服务")
+        : version
+  );
   setText("metric-ensp-value", data.enspInstalled ? "已部署" : "未部署");
   setText("metric-ensp-detail", data.enspPath || "32 位 COM 未配置");
   setText("metric-mumu-value", data.mumuStatus === "Running" ? "运行中" : data.mumuStatus === "未找到" ? "未安装" : "已停止");
   setText("metric-mumu-detail", `MuMuRemoteService · ${data.mumuStatus || "未知"}`);
   setText("metric-hcl-value", data.hclExists ? "已就绪" : "未找到");
   setText("metric-hcl-detail", data.settings ? data.settings.hclDir : "未配置");
-  setText("engine-title", oracle ? `Oracle VirtualBox ${version}` : mumu ? "eNSP VirtualBox 6.1.36_OSE" : "VirtualBox COM 未就绪");
-  setText("engine-description", `eNSP 32 位兼容层独立运行 · 注册表版本 ${data.vboxVersion || "未知"}`);
-  setText("engine-status", oracle || mumu ? "●  运行就绪" : "●  需要检查");
+  setText("engine-title", oracle ? `Oracle VirtualBox ${version}` : mumu ? `eNSP VirtualBox ${version}` : "VirtualBox COM 未就绪");
+  setText(
+    "engine-description",
+    `eNSP 32 位兼容层独立运行 · 注册表版本 ${data.vboxVersion || "未知"}` +
+      (vboxDrvDisabled ? " · VBox 驱动已停用" : vboxDrvPending ? " · VBox 驱动待重启生效" : "")
+  );
+  const engineStatusEl = document.getElementById("engine-status");
+  if (engineStatusEl) {
+    const engineLabel = data.driverPendingReboot
+      ? "●  待重启生效"
+      : (oracle && vboxDrvDisabled) || (mumu && mumuDrvDisabled)
+        ? "●  驱动已停用"
+        : (oracle || mumu)
+          ? "●  运行就绪"
+          : "●  需要检查";
+    engineStatusEl.textContent = engineLabel;
+    engineStatusEl.classList.remove("status-success", "status-warning", "status-neutral");
+    engineStatusEl.classList.add(
+      data.driverPendingReboot || (oracle && vboxDrvDisabled) || (mumu && mumuDrvDisabled) || (!oracle && !mumu)
+        ? "status-warning"
+        : "status-success"
+    );
+  }
   const enspPill = document.getElementById("ensp-page-status");
   if (enspPill) {
     enspPill.textContent = data.enspInstalled ? "●  兼容层已部署" : "●  兼容层未部署";
@@ -533,9 +820,28 @@ function updateDashboard(data) {
     compatStatus.classList.toggle("warning", !data.enspInstalled);
   }
   setText("compatibility-vbox-version", oracle ? version : data.vboxVersion || "未知");
-  setText("compatibility-vbox-status", oracle || mumu ? "● 已连接" : "● 需检查");
-  setText("oracle-mode-status", oracle ? "● 当前模式" : "● 可用模式");
-  setText("mumu-mode-status", mumu ? "● 当前模式" : data.mumuStatus === "Running" ? "● 服务运行中" : "● 已暂停");
+  const compatVboxStatus = document.getElementById("compatibility-vbox-status");
+  if (compatVboxStatus) {
+    compatVboxStatus.textContent = vboxDrvDisabled ? "● 驱动已停用" : vboxDrvPending ? "● 待重启" : (oracle || mumu ? "● 已连接" : "● 需检查");
+    compatVboxStatus.classList.remove("success", "warning", "neutral");
+    compatVboxStatus.classList.add(vboxDrvDisabled || vboxDrvPending || (!oracle && !mumu) ? "warning" : "success");
+  }
+  setText(
+    "oracle-mode-status",
+    vboxDrvDisabled
+      ? (oracle ? "● 当前模式（驱动已停用）" : "● 驱动已停用")
+      : vboxDrvPending
+        ? (oracle ? "● 当前模式（待重启）" : "● 待重启生效")
+        : (oracle ? "● 当前模式" : "● 可用模式")
+  );
+  setText(
+    "mumu-mode-status",
+    mumuDrvDisabled
+      ? (mumu ? "● 当前模式（驱动已停用）" : "● 驱动已停用")
+      : mumuDrvPending
+        ? (mumu ? "● 当前模式（待重启）" : "● 待重启生效")
+        : (mumu ? "● 当前模式" : data.mumuStatus === "Running" ? "● 服务运行中" : "● 已暂停")
+  );
   setText("oracle-com-version", oracle ? version : "7.2.x");
   setText("mumu-service-status", data.mumuStatus || "未知");
   setText("hcl-path-status", data.hclExists ? "● 目录可用" : "● 目录不存在");
@@ -546,6 +852,7 @@ function updateDashboard(data) {
   const mumuCard = document.getElementById("mumu-mode-card");
   if (oracleCard) oracleCard.classList.toggle("selected", oracle);
   if (mumuCard) mumuCard.classList.toggle("selected", mumu);
+  updateDriversPage(data);
   setText("last-check", new Date().toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" }));
   applySettings(data.settings);
 }

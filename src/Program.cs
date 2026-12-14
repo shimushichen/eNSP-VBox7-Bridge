@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
@@ -20,8 +21,12 @@ namespace eNSPBridgeInstaller
     {
         private const string Product = "eNSP-VBox7-Bridge";
         private const string ExpectedHash = "AEA65CA5A8863A308DA482379D0C02965C5336F7B80A61087549874387B51204";
+        private const string ClsidOracle = "{B1A7A4F2-47B9-4A1E-82B2-07CCD5323C3F}";
+        private const string ClsidMuMu = "{23CD1535-EDAA-4F21-A4AB-45D97FD1D58B}";
         private static readonly string CacheRoot = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), Product);
         private static readonly string SettingsPath = Path.Combine(CacheRoot, "settings.conf");
+        private static readonly string ProgramDataRoot = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), Product);
+        private static readonly string DriverBaselinePath = Path.Combine(ProgramDataRoot, "driver-baseline.json");
 
         [STAThread]
         private static int Main(string[] args)
@@ -106,6 +111,7 @@ namespace eNSPBridgeInstaller
             private readonly WebView2 browser = new WebView2();
             private Settings settings = Settings.Load();
             private bool busy;
+            private long statusSequence;
 
             [DllImport("dwmapi.dll", PreserveSig = true)]
             private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int cbAttribute);
@@ -276,20 +282,78 @@ namespace eNSPBridgeInstaller
 
             private void SendStatus()
             {
-                settings = Settings.Load();
-                string enspPath = RegValue("HKLM\\SOFTWARE\\Classes\\WOW6432Node\\CLSID\\{B1A7A4F2-47B9-4A1E-82B2-07CCD5323C3F}\\InprocServer32", null);
-                Post(new
+                long seq = Interlocked.Increment(ref statusSequence);
+                Task.Run(() =>
                 {
-                    type = "status",
-                    comVersion = GetComVersion(),
-                    enspPath,
-                    enspInstalled = IsShimDeployed(enspPath, settings.EnspDir),
-                    mumuStatus = GetServiceStatus("MuMuRemoteService"),
-                    hclExists = Directory.Exists(settings.HclDir),
-                    enspExists = Directory.Exists(settings.EnspDir),
-                    vboxExists = Directory.Exists(settings.VBoxDir),
-                    vboxVersion = RegValue("HKLM\\SOFTWARE\\Oracle\\VirtualBox", "Version"),
-                    settings = SettingsPayload()
+                    Settings current = Settings.Load();
+                    string enspPath = RegValue("HKLM\\SOFTWARE\\Classes\\WOW6432Node\\CLSID\\{B1A7A4F2-47B9-4A1E-82B2-07CCD5323C3F}\\InprocServer32", null);
+                    string comOwner = GetComOwner();
+                    string comVersion = GetPassiveComVersion(comOwner, current.VBoxDir);
+                    Dictionary<string, Dictionary<string, int>> baseline = ReadBaselineMap();
+
+                    DriverGroupInfo vboxDrivers = BuildDriverGroupInfo("VBox", new[]
+                    {
+                        ("VBoxSup", "kernel"),
+                        ("VBoxNetLwf", "kernel"),
+                        ("VBoxNetAdp", "kernel"),
+                        ("VBoxUSBMon", "kernel"),
+                        ("VBoxSDS", "service")
+                    }, baseline);
+
+                    DriverGroupInfo mumuDriver = BuildDriverGroupInfo("MuMu", new[]
+                    {
+                        ("MuMuVMMDrv", "kernel")
+                    }, baseline);
+
+                    bool driverPendingReboot = vboxDrivers.PendingReboot || mumuDriver.PendingReboot;
+                    bool osPendingReboot = GetOsPendingReboot();
+                    string mumuStatus = GetServiceStatus("MuMuRemoteService");
+                    bool enspInstalled = IsShimDeployed(enspPath, current.EnspDir);
+                    bool hclExists = Directory.Exists(current.HclDir);
+                    bool enspExists = Directory.Exists(current.EnspDir);
+                    bool vboxExists = Directory.Exists(current.VBoxDir);
+                    string vboxVersion = RegValue("HKLM\\SOFTWARE\\Oracle\\VirtualBox", "Version");
+
+                    object payload = new
+                    {
+                        type = "status",
+                        comOwner,
+                        comVersion,
+                        driverPendingReboot,
+                        osPendingReboot,
+                        vboxDrivers = new
+                        {
+                            summary = vboxDrivers.Summary,
+                            baselineExists = vboxDrivers.BaselineExists,
+                            items = vboxDrivers.Items
+                        },
+                        mumuDriver = new
+                        {
+                            summary = mumuDriver.Summary,
+                            baselineExists = mumuDriver.BaselineExists,
+                            items = mumuDriver.Items
+                        },
+                        enspPath,
+                        enspInstalled,
+                        mumuStatus,
+                        hclExists,
+                        enspExists,
+                        vboxExists,
+                        vboxVersion,
+                        settings = new { hclDir = current.HclDir, enspDir = current.EnspDir, vboxDir = current.VBoxDir }
+                    };
+
+                    if (browser.IsDisposed || browser.Disposing) return;
+                    try
+                    {
+                        BeginInvoke((Action)(() =>
+                        {
+                            if (seq != Interlocked.Read(ref statusSequence)) return;
+                            settings = current;
+                            Post(payload);
+                        }));
+                    }
+                    catch { }
                 });
             }
 
@@ -308,19 +372,189 @@ namespace eNSPBridgeInstaller
             return null;
         }
 
-        private static string GetComVersion()
+        private sealed class DriverItemInfo
         {
-            object instance = null;
+            public string name { get; set; }
+            public int? start { get; set; }
+            public string state { get; set; }
+            public string kind { get; set; }
+        }
+
+        private sealed class DriverGroupInfo
+        {
+            public string Summary;
+            public bool BaselineExists;
+            public bool PendingReboot;
+            public List<DriverItemInfo> Items = new List<DriverItemInfo>();
+        }
+
+        private static string GetComOwner()
+        {
+            string clsid = RegValue("HKLM\\SOFTWARE\\Classes\\VirtualBox.VirtualBox\\CLSID", null).Trim();
+            if (clsid.Equals(ClsidOracle, StringComparison.OrdinalIgnoreCase)) return "Oracle";
+            if (clsid.Equals(ClsidMuMu, StringComparison.OrdinalIgnoreCase)) return "MuMu";
+            return "Unknown";
+        }
+
+        private static string ReadFileTripletVersion(string path)
+        {
             try
             {
-                Type type = Type.GetTypeFromProgID("VirtualBox.VirtualBox");
-                if (type == null) return "未注册";
-                instance = Activator.CreateInstance(type);
-                object version = type.InvokeMember("Version", BindingFlags.GetProperty, null, instance, null);
-                return version == null ? "N/A" : version.ToString();
+                if (String.IsNullOrWhiteSpace(path)) return "";
+                string trimmed = path.Trim().Trim('"');
+                if (!File.Exists(trimmed)) return "";
+                FileVersionInfo info = FileVersionInfo.GetVersionInfo(trimmed);
+                if (info.FileMajorPart > 0 || info.FileMinorPart > 0 || info.FileBuildPart > 0)
+                    return info.FileMajorPart + "." + info.FileMinorPart + "." + info.FileBuildPart;
+                return info.FileVersion ?? "";
             }
-            catch (Exception ex) { return "ERR: " + ex.Message; }
-            finally { if (instance != null) Marshal.ReleaseComObject(instance); }
+            catch { return ""; }
+        }
+
+        private static string GetPassiveComVersion(string comOwner, string vboxDir)
+        {
+            if (comOwner == "Oracle")
+            {
+                string localServer = RegValue("HKLM\\SOFTWARE\\Classes\\CLSID\\" + ClsidOracle + "\\LocalServer32", null);
+                string ver = ReadFileTripletVersion(localServer);
+                if (String.IsNullOrEmpty(ver) && !String.IsNullOrEmpty(vboxDir))
+                    ver = ReadFileTripletVersion(Path.Combine(vboxDir, "VBoxSVC.exe"));
+                if (String.IsNullOrEmpty(ver))
+                {
+                    string installDir = RegValue("HKLM\\SOFTWARE\\Oracle\\VirtualBox", "InstallDir");
+                    if (!String.IsNullOrEmpty(installDir))
+                        ver = ReadFileTripletVersion(Path.Combine(installDir.TrimEnd('\\'), "VBoxSVC.exe"));
+                }
+                return String.IsNullOrEmpty(ver) ? "7.2.x" : ver;
+            }
+            if (comOwner == "MuMu")
+            {
+                string localServer = RegValue("HKLM\\SOFTWARE\\Classes\\CLSID\\" + ClsidMuMu + "\\LocalServer32", null);
+                string ver = ReadFileTripletVersion(localServer);
+                if (String.IsNullOrEmpty(ver)) return "6.1.36_OSE";
+                return ver.EndsWith("_OSE", StringComparison.OrdinalIgnoreCase) ? ver : (ver + "_OSE");
+            }
+            string clsid = RegValue("HKLM\\SOFTWARE\\Classes\\VirtualBox.VirtualBox\\CLSID", null).Trim();
+            return String.IsNullOrEmpty(clsid) ? "未注册" : "未知";
+        }
+
+        private static int? RegDword(string key, string value)
+        {
+            try
+            {
+                if (key.StartsWith("HKLM\\", StringComparison.OrdinalIgnoreCase)) key = "HKEY_LOCAL_MACHINE\\" + key.Substring(5);
+                object result = Registry.GetValue(key, value, null);
+                if (result == null) return null;
+                return Convert.ToInt32(result);
+            }
+            catch { return null; }
+        }
+
+        private static bool GetOsPendingReboot()
+        {
+            try
+            {
+                using (RegistryKey k1 = Registry.LocalMachine.OpenSubKey("SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Component Based Servicing\\RebootPending"))
+                {
+                    if (k1 != null) return true;
+                }
+                using (RegistryKey k2 = Registry.LocalMachine.OpenSubKey("SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\WindowsUpdate\\Auto Update\\RebootRequired"))
+                {
+                    if (k2 != null) return true;
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        private static Dictionary<string, Dictionary<string, int>> ReadBaselineMap()
+        {
+            var result = new Dictionary<string, Dictionary<string, int>>(StringComparer.OrdinalIgnoreCase);
+            try
+            {
+                if (!File.Exists(DriverBaselinePath)) return result;
+                using (JsonDocument doc = JsonDocument.Parse(File.ReadAllText(DriverBaselinePath, Encoding.UTF8)))
+                {
+                    if (!doc.RootElement.TryGetProperty("groups", out JsonElement groups) || groups.ValueKind != JsonValueKind.Object)
+                        return result;
+                    foreach (JsonProperty gp in groups.EnumerateObject())
+                    {
+                        var svcMap = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+                        if (gp.Value.ValueKind == JsonValueKind.Object && gp.Value.TryGetProperty("services", out JsonElement svcs) && svcs.ValueKind == JsonValueKind.Object)
+                        {
+                            foreach (JsonProperty sp in svcs.EnumerateObject())
+                            {
+                                if (sp.Value.TryGetInt32(out int val)) svcMap[sp.Name] = val;
+                            }
+                        }
+                        result[gp.Name] = svcMap;
+                    }
+                }
+            }
+            catch { }
+            return result;
+        }
+
+        private static string NormalizeDriverState(string raw)
+        {
+            if (raw == "Running") return "Running";
+            if (raw == "Stopped") return "Stopped";
+            if (raw == "未找到") return "NotFound";
+            return "Unknown";
+        }
+
+        private static DriverGroupInfo BuildDriverGroupInfo(string groupName, (string Name, string Kind)[] definitions, Dictionary<string, Dictionary<string, int>> baseline)
+        {
+            DriverGroupInfo info = new DriverGroupInfo();
+            Dictionary<string, int> groupBaseline = null;
+            if (baseline != null && baseline.TryGetValue(groupName, out Dictionary<string, int> found))
+            {
+                info.BaselineExists = true;
+                groupBaseline = found;
+            }
+
+            int installedCount = 0;
+            int disabledCount = 0;
+            int enabledCount = 0;
+
+            foreach (var def in definitions)
+            {
+                int? start = RegDword("HKLM\\SYSTEM\\CurrentControlSet\\Services\\" + def.Name, "Start");
+                string state = start.HasValue ? NormalizeDriverState(GetServiceStatus(def.Name)) : "NotFound";
+                if (start.HasValue && state == "NotFound") state = "Stopped";
+
+                info.Items.Add(new DriverItemInfo
+                {
+                    name = def.Name,
+                    start = start,
+                    state = state,
+                    kind = def.Kind
+                });
+
+                if (start.HasValue)
+                {
+                    installedCount++;
+                    int startVal = start.Value;
+                    if (def.Kind == "kernel")
+                    {
+                        int baselineOrCurrent = (groupBaseline != null && groupBaseline.TryGetValue(def.Name, out int bVal)) ? bVal : startVal;
+                        if (startVal == 4 && state == "Running")
+                            info.PendingReboot = true;
+                        else if (startVal < 4 && (baselineOrCurrent == 0 || baselineOrCurrent == 1) && state == "Stopped")
+                            info.PendingReboot = true;
+                    }
+                    if (startVal == 4 && state != "Running") disabledCount++;
+                    if (startVal < 4) enabledCount++;
+                }
+            }
+
+            if (installedCount == 0) info.Summary = "notInstalled";
+            else if (info.PendingReboot) info.Summary = "pendingReboot";
+            else if (disabledCount == installedCount) info.Summary = "disabled";
+            else if (enabledCount == installedCount) info.Summary = "enabled";
+            else info.Summary = "mixed";
+
+            return info;
         }
 
         private static string RegValue(string key, string value)
@@ -395,11 +629,24 @@ namespace eNSPBridgeInstaller
                 if (mode == "uninstall") return RunPowerShell("Install.ps1", settings.EnspDir, settings.VBoxDir, true, true, onLine: onLine);
                 if (mode == "register") return RunPowerShell("RegisterVM.ps1", settings.EnspDir, settings.VBoxDir, false, onLine: onLine);
                 if (mode == "hclstatus") return RunPowerShell("HCLStatus.ps1", null, null, false, onLine: onLine);
+                if (mode == "driverstatus") return RunPowerShell("Set-VBoxDriverState.ps1", settings.EnspDir, null, false, false, "-Mode Status -Target All -NoElevate", null, null, onLine);
+                if (mode == "vboxdrv-off") return RunPowerShell("Set-VBoxDriverState.ps1", settings.EnspDir, null, true, false, "-Mode Off -Target VBox", null, "set-vbox-driver-*.log", onLine);
+                if (mode == "vboxdrv-on") return RunPowerShell("Set-VBoxDriverState.ps1", settings.EnspDir, null, true, false, "-Mode On -Target VBox", null, "set-vbox-driver-*.log", onLine);
+                if (mode == "mumudrv-off") return RunPowerShell("Set-VBoxDriverState.ps1", null, null, true, false, "-Mode Off -Target MuMu", null, "set-vbox-driver-*.log", onLine);
+                if (mode == "mumudrv-on") return RunPowerShell("Set-VBoxDriverState.ps1", null, null, true, false, "-Mode On -Target MuMu", null, "set-vbox-driver-*.log", onLine);
                 if (mode == "mumu") return RunPowerShell("Set-VBoxComMode.ps1", null, null, true, false, "-Mode MuMu", null, "set-vbox-mode-mumu-*.log", onLine);
                 if (mode == "oracle") return RunPowerShell("Set-VBoxComMode.ps1", null, null, true, false, "-Mode Oracle", null, "set-vbox-mode-oracle-*.log", onLine);
                 if (mode == "hcl") return RunPowerShell("Use-HCL.ps1", null, null, true, false, null, settings.HclDir, "hcl-session-*.log", onLine);
                 OperationResult install = RunPowerShell("Install.ps1", settings.EnspDir, settings.VBoxDir, true, onLine: onLine);
                 if (install.ExitCode != 0) return install;
+                if (GetServiceStatus("VBoxSup") != "Running")
+                {
+                    string warn = "WARNING: VBoxSup kernel driver is not running yet; skipped VM registration until after reboot.";
+                    if (onLine != null) onLine(warn);
+                    install.Output = String.IsNullOrEmpty(install.Output) ? warn : (install.Output + "\r\n" + warn);
+                    install.ExitCode = 2;
+                    return install;
+                }
                 OperationResult register = RunPowerShell("RegisterVM.ps1", settings.EnspDir, settings.VBoxDir, false, onLine: onLine);
                 install.Output += "\r\n" + register.Output;
                 install.ExitCode = register.ExitCode;
@@ -495,7 +742,10 @@ namespace eNSPBridgeInstaller
                             if (tcontent == null && File.Exists(log)) tcontent = File.ReadAllText(log);
                             if (tcontent != null)
                             {
-                                countingOnLine(CleanTranscript(tcontent));
+                                foreach (string line in CleanTranscript(tcontent).Replace("\r\n", "\n").Split('\n'))
+                                {
+                                    if (!String.IsNullOrWhiteSpace(line)) countingOnLine(line);
+                                }
                                 return new OperationResult { ExitCode = process.ExitCode, Output = "" };
                             }
                             string fallback = process.ExitCode == 0
@@ -681,6 +931,7 @@ namespace eNSPBridgeInstaller
             WriteResource("payload.RegisterVM.ps1", Path.Combine("scripts", "RegisterVM.ps1"));
             WriteResource("payload.Use-HCL.ps1", Path.Combine("scripts", "Use-HCL.ps1"));
             WriteResource("payload.Set-VBoxComMode.ps1", Path.Combine("scripts", "Set-VBoxComMode.ps1"));
+            WriteResource("payload.Set-VBoxDriverState.ps1", Path.Combine("scripts", "Set-VBoxDriverState.ps1"));
             WriteResource("payload.HCLStatus.ps1", Path.Combine("scripts", "HCLStatus.ps1"));
             WriteResource("payload.hcl-vbox72-shim.py", Path.Combine("scripts", "hcl-vbox72-shim.py"));
             WriteResource("payload.index.html", Path.Combine("ui", "index.html"));
@@ -717,6 +968,11 @@ namespace eNSPBridgeInstaller
                 if (argument.Equals("/mumu", StringComparison.OrdinalIgnoreCase) || argument.Equals("-MuMu", StringComparison.OrdinalIgnoreCase)) return "mumu";
                 if (argument.Equals("/oracle", StringComparison.OrdinalIgnoreCase) || argument.Equals("-Oracle", StringComparison.OrdinalIgnoreCase)) return "oracle";
                 if (argument.Equals("/hclstatus", StringComparison.OrdinalIgnoreCase) || argument.Equals("-HclStatus", StringComparison.OrdinalIgnoreCase)) return "hclstatus";
+                if (argument.Equals("/driverstatus", StringComparison.OrdinalIgnoreCase) || argument.Equals("-DriverStatus", StringComparison.OrdinalIgnoreCase)) return "driverstatus";
+                if (argument.Equals("/vboxdrv-off", StringComparison.OrdinalIgnoreCase) || argument.Equals("-VBoxDrvOff", StringComparison.OrdinalIgnoreCase)) return "vboxdrv-off";
+                if (argument.Equals("/vboxdrv-on", StringComparison.OrdinalIgnoreCase) || argument.Equals("-VBoxDrvOn", StringComparison.OrdinalIgnoreCase)) return "vboxdrv-on";
+                if (argument.Equals("/mumudrv-off", StringComparison.OrdinalIgnoreCase) || argument.Equals("-MuMuDrvOff", StringComparison.OrdinalIgnoreCase)) return "mumudrv-off";
+                if (argument.Equals("/mumudrv-on", StringComparison.OrdinalIgnoreCase) || argument.Equals("-MuMuDrvOn", StringComparison.OrdinalIgnoreCase)) return "mumudrv-on";
             }
             return "install";
         }

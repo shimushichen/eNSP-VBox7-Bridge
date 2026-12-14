@@ -26,6 +26,7 @@
     <EmbeddedResource Include="..\scripts\RegisterVM.ps1" LogicalName="payload.RegisterVM.ps1" />
     <EmbeddedResource Include="..\scripts\Use-HCL.ps1" LogicalName="payload.Use-HCL.ps1" />
     <EmbeddedResource Include="..\scripts\Set-VBoxComMode.ps1" LogicalName="payload.Set-VBoxComMode.ps1" />
+    <EmbeddedResource Include="..\scripts\Set-VBoxDriverState.ps1" LogicalName="payload.Set-VBoxDriverState.ps1" />
     <EmbeddedResource Include="..\scripts\HCLStatus.ps1" LogicalName="payload.HCLStatus.ps1" />
     <EmbeddedResource Include="..\scripts\hcl-vbox72-shim.py" LogicalName="payload.hcl-vbox72-shim.py" />
     <EmbeddedResource Include="..\vendor\VBox52.dll" LogicalName="payload.VBox52.dll" />

@@ -40,14 +40,20 @@ class InstallerUiTests(unittest.TestCase):
 
     def test_all_actions_are_registered(self):
         html_actions = set(re.findall(r'data-action="([^"]+)"', self.html))
-        js_actions = set(re.findall(r"^  (\w+): \{$", self.js, re.MULTILINE))
-        self.assertEqual(html_actions, {"install", "check", "uninstall", "hcl", "mumu", "oracle", "hclstatus"})
+        js_actions = {a or b for a, b in re.findall(r'^  (?:"([\w-]+)"|(\w+)): \{$', self.js, re.MULTILINE)}
+        self.assertEqual(
+            html_actions,
+            {
+                "install", "check", "uninstall", "hcl", "mumu", "oracle", "hclstatus",
+                "driverstatus", "vboxdrv-off", "vboxdrv-on", "mumudrv-off", "mumudrv-on",
+            },
+        )
         self.assertTrue(html_actions.issubset(js_actions))
 
     def test_all_navigation_targets_exist(self):
         pages = set(re.findall(r'id="page-([^"]+)"', self.html))
         targets = set(re.findall(r'data-(?:page|go)="([^"]+)"', self.html))
-        self.assertEqual(targets, {"dashboard", "ensp", "hcl", "settings"})
+        self.assertEqual(targets, {"dashboard", "ensp", "hcl", "drivers", "settings"})
         self.assertEqual(targets, pages)
 
     def test_desktop_ui_uses_real_host(self):
@@ -75,10 +81,23 @@ class InstallerUiTests(unittest.TestCase):
         self.assertIn("<UseWindowsForms>true</UseWindowsForms>", self.project)
 
     def test_cli_and_script_mappings_preserved(self):
-        for argument in ("/check", "/uninstall", "/register", "/hcl", "/mumu", "/oracle", "/hclstatus"):
+        for argument in (
+            "/check", "/uninstall", "/register", "/hcl", "/mumu", "/oracle", "/hclstatus",
+            "/driverstatus", "-DriverStatus",
+            "/vboxdrv-off", "-VBoxDrvOff",
+            "/vboxdrv-on", "-VBoxDrvOn",
+            "/mumudrv-off", "-MuMuDrvOff",
+            "/mumudrv-on", "-MuMuDrvOn",
+        ):
             self.assertIn(f'"{argument}"', self.source)
-        for script in ("Check.ps1", "Install.ps1", "RegisterVM.ps1", "HCLStatus.ps1", "Set-VBoxComMode.ps1", "Use-HCL.ps1"):
+        for script in (
+            "Check.ps1", "Install.ps1", "RegisterVM.ps1", "HCLStatus.ps1",
+            "Set-VBoxComMode.ps1", "Use-HCL.ps1", "Set-VBoxDriverState.ps1",
+        ):
             self.assertIn(f'RunPowerShell("{script}"', self.source)
+        self.assertIn('LogicalName="payload.Set-VBoxDriverState.ps1"', self.project)
+        self.assertIn('WriteResource("payload.Set-VBoxDriverState.ps1"', self.source)
+        self.assertNotIn("Activator.CreateInstance", self.source)
         for option in ("-EnspDir", "-VBoxDir", "-HclDir"):
             self.assertIn(f'GetOption(args, "{option}")', self.source)
 

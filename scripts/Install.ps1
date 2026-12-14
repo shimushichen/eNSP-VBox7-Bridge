@@ -2,6 +2,7 @@
 param(
   [switch]$Uninstall,
   [switch]$Elevated,
+  [switch]$KeepDrivers,
   [string]$EnspDir,
   [string]$VBoxDir,
   [string]$GrantSid
@@ -54,11 +55,50 @@ function Restore-RegValue($s){
 }
 function State { $rk=Get-Item "HKLM:\SOFTWARE\Classes\WOW6432Node\CLSID\$Clsid\InprocServer32" -ErrorAction SilentlyContinue; [pscustomobject]@{Project=$Root;LocalDll=$Dll;DllHash=if(Test-Path $Dll){(Get-FileHash $Dll -Algorithm SHA256).Hash}else{$null};Ensp=$EnspDir;VBox=$VBoxDir;VBoxVersion=if($VBoxDir){(& (Join-Path $VBoxDir 'VBoxManage.exe') --version 2>$null | select -First 1)};Clsid32=if($rk){$rk.GetValue('')}else{$null}} }
 
+function Invoke-DriverIsolation([string]$TargetMode){
+  $driverScript = Join-Path $PSScriptRoot 'Set-VBoxDriverState.ps1'
+  if(-not (Test-Path -LiteralPath $driverScript)){ return 0 }
+  $ps64 = if([Environment]::Is64BitProcess){ Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe' } else { Join-Path $env:SystemRoot 'Sysnative\WindowsPowerShell\v1.0\powershell.exe' }
+  $drvArgs = @('-NoProfile','-ExecutionPolicy','Bypass','-File',$driverScript,'-Mode',$TargetMode,'-Target','VBox','-NoElevate')
+  if($EnspDir){ $drvArgs += @('-EnspDir',$EnspDir) }
+  $prevEap = $ErrorActionPreference
+  $ErrorActionPreference = 'Continue'
+  $lines = @()
+  $rc = 0
+  try {
+    $lines = & $ps64 @drvArgs 2>&1
+    $rc = $LASTEXITCODE
+  } finally {
+    $ErrorActionPreference = $prevEap
+  }
+  foreach($item in $lines){
+    $text = "$item".TrimEnd()
+    if([string]::IsNullOrWhiteSpace($text)){ continue }
+    Log $text
+  }
+  return $rc
+}
+
+function Test-VBoxDriversNeedEnable {
+  $kernels = @('VBoxSup','VBoxNetLwf','VBoxNetAdp','VBoxUSBMon')
+  foreach($n in @('VBoxSup','VBoxNetLwf','VBoxNetAdp','VBoxUSBMon','VBoxSDS')){
+    $p = Get-ItemProperty -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Services\$n" -Name 'Start' -ErrorAction SilentlyContinue
+    if($null -eq $p -or $null -eq $p.Start){ continue }
+    if([int]$p.Start -eq 4){ return $true }
+    if($kernels -contains $n){
+      $s = Get-Service -Name $n -ErrorAction SilentlyContinue
+      if(-not $s -or $s.Status -ne 'Running'){ return $true }
+    }
+  }
+  return $false
+}
+
 if(-not (Is-Admin)){
   if($Elevated){ throw 'UAC elevation failed or was cancelled.' }
   $self=(Resolve-Path $MyInvocation.MyCommand.Path).Path
   $arg=@('-NoProfile','-ExecutionPolicy','Bypass','-File',$self,'-Elevated')
   if($Uninstall){$arg += '-Uninstall'}
+  if($KeepDrivers){$arg += '-KeepDrivers'}
   if($EnspDir){$arg += @('-EnspDir',('"{0}"' -f $EnspDir))}
   if($VBoxDir){$arg += @('-VBoxDir',('"{0}"' -f $VBoxDir))}
   if($GrantSid){$arg += @('-GrantSid',('"{0}"' -f $GrantSid))}
@@ -85,10 +125,13 @@ if($Uninstall){
   foreach($t in $targets){
     $b="$t.orig.bak"
     $currentHash=if(Test-Path $t){(Get-FileHash $t -Algorithm SHA256).Hash}else{$null}
+    $backupHash=if(Test-Path $b){(Get-FileHash $b -Algorithm SHA256).Hash}else{$null}
      # An upgrade can leave install-state.json from the previous shim build.
      # Accept both the recorded hash and this source's current expected hash;
+     # treat files that already match .orig.bak as already restored (idempotent);
      # preserve files with any other hash as genuine external modifications.
      $knownHashes=@($installedHash,$ExpectedHash) | Where-Object { $_ } | Select-Object -Unique
+      if($currentHash -and $backupHash -and $currentHash -eq $backupHash){Log "No file action required: $t"; continue}
       if($currentHash -and $currentHash -notin $knownHashes){Log "Skipping modified target: $t"; $skipped++; continue}
     if(Test-Path $b){
       Copy-Item -LiteralPath $b -Destination $t -Force
@@ -107,12 +150,21 @@ if($Uninstall){
   if($st){foreach($r in @($st.VersionRegistry)){Restore-RegValue $r; Log "Restored VirtualBox registry value: $($r.Path) [$($r.Name)]"}}
   Remove-Item $Stamp -Force -ErrorAction SilentlyContinue
   Log "Uninstall completed. Restored=$restored; Removed=$removed; Skipped=$skipped. eNSP, VirtualBox and VMs not removed."
+  $uninstallExit = 0
+  if(-not $KeepDrivers){
+    Log "Disabling VirtualBox kernel drivers..."
+    $drvExit = Invoke-DriverIsolation 'Off'
+    if($drvExit -ne 0){
+      Log ("WARNING: VirtualBox driver isolation returned exit $drvExit. Please check Driver Isolation page.")
+      $uninstallExit = 2
+    }
+  }
  } catch {
     Log ("Uninstall failed: " + $_.Exception.Message)
     Log ("At: " + $_.InvocationInfo.PositionMessage)
    throw
  }
-  exit 0
+  exit $uninstallExit
 }
 $hash=(Get-FileHash $Dll -Algorithm SHA256).Hash
 $done=@(); $created=@()
@@ -140,4 +192,12 @@ try {
   New-Item (Split-Path $Stamp) -ItemType Directory -Force|Out-Null; foreach($p in $VersionKeys){New-Item $p -Force|Out-Null; New-ItemProperty $p -Name Version -Value $SpoofVersion -PropertyType String -Force|Out-Null; New-ItemProperty $p -Name VersionExt -Value $SpoofVersionExt -PropertyType String -Force|Out-Null; New-ItemProperty $p -Name InstallDir -Value ($VBoxDir.TrimEnd('\')+'\') -PropertyType String -Force|Out-Null}
   [pscustomobject]@{Hash=$hash;Targets=$done;Ensp=$EnspDir;VBox=$VBoxDir;Registry=$regBackup;VersionRegistry=$versionBackup;Utc=(Get-Date).ToUniversalTime().ToString('o')} | ConvertTo-Json -Depth 5 | Set-Content $Stamp -Encoding UTF8
   Log "Installed local x86 shim: $hash"
+  if(-not $KeepDrivers -and (Test-VBoxDriversNeedEnable)){
+    Log "Restoring VirtualBox kernel drivers from baseline..."
+    $drvExit = Invoke-DriverIsolation 'On'
+    if($drvExit -ne 0){
+      Log ("WARNING: VirtualBox drivers could not be restored automatically (exit $drvExit). Please check Driver Isolation page.")
+      exit 2
+    }
+  }
 } catch { Log ("Install failed: "+$_.Exception.Message); Log ("At: "+$_.InvocationInfo.PositionMessage); foreach($t in $done){$b="$t.orig.bak"; if(Test-Path $b){Copy-Item $b $t -Force}elseif($created -contains $t){Remove-Item $t -Force -ErrorAction SilentlyContinue}}; if($regBackup){foreach($r in $regBackup){Restore-Reg $r}}; if($versionBackup){foreach($r in $versionBackup){Restore-RegValue $r}}; throw }

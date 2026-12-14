@@ -9,18 +9,20 @@
 - **eNSP 32 位兼容层**：部署经校验的 `VBox52.dll`，让 32 位 eNSP 在 VirtualBox 7.2 上继续运行。
 - **HCL 5.10.3 适配**：通过 `hcl-vbox72-shim.py` 修补 HCL 的 `gen_py` 缓存，适配 VirtualBox 6.0 → 7.2 的 API 差异。
 - **模式切换**：在同一组 `VirtualBox.VirtualBox` / `VirtualBoxClient` / `Session` ProgID 之间切换 Oracle 与 eNSP/MuMu 归属。
+- **内核驱动隔离**：独立停用/恢复 Oracle VirtualBox（5 项）与可选 MuMu（`MuMuVMMDrv`）内核驱动；停用仅设为下次开机不加载（不强行热卸），恢复时按基线自动免重启热启动并保留桥接绑定。
 - **图形化安装器**：单文件 EXE，内置 WebView2 UI 和全部 PowerShell / Python / DLL 资源。
 - **可回滚**：安装、卸载和模式切换都会生成备份与日志；eNSP 32 位注册表视图始终只读保护。
 
 ## 界面
 
-安装器包含四个页面：
+安装器包含五个页面：
 
 | 页面 | 功能 |
 | --- | --- |
 | 状态总览 | 查看 COM 归属、eNSP 兼容层、MuMu 服务、HCL 目录和 VirtualBox 版本 |
 | eNSP 兼容层 | 部署、只读检查、卸载兼容层 |
 | HCL / eNSP 模式 | 手动切换 Oracle / eNSP 模式，或启动 HCL 工作流 |
+| 驱动隔离 | 独立管理 VirtualBox 与可选 MuMu 驱动启停、查看基线与运行态，支持免重启热启动 |
 | 环境设置 | 配置 HCL、eNSP、VirtualBox 目录 |
 
 ## 系统要求
@@ -65,6 +67,23 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\Set-VBoxComMod
 ```
 
 脚本会先创建 `logs\vbox-com-mode-backup-*` 快照，再执行切换并回读校验。
+
+## 驱动隔离
+
+日常不做网络实验时，可在「驱动隔离」页（或卸载兼容层时自动联动）将 VirtualBox 托管驱动设为下次开机不加载（`Start=4`），避免与 Hyper-V / VBS 常驻冲突；需要实验时点击「恢复并热启动（免重启）」或重新部署兼容层，即按基线恢复并直接热启动内核驱动（保留桥接网卡绑定）。`MuMuVMMDrv` 为可选独立开关，默认不联动。
+
+对应命令行：
+
+```powershell
+# 只读查看驱动状态与基线
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\Set-VBoxDriverState.ps1 -Mode Status -Target All
+
+# 停用 VirtualBox 驱动（下次开机不加载，不热卸）
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\Set-VBoxDriverState.ps1 -Mode Off -Target VBox
+
+# 按基线恢复并免重启热启动 VirtualBox 驱动
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\Set-VBoxDriverState.ps1 -Mode On -Target VBox
+```
 
 ## 从源码构建
 
@@ -128,6 +147,7 @@ python -m unittest discover -s tests
 - 每次写操作前都会备份；日志位于 `%LOCALAPPDATA%\eNSP-VBox7-Bridge\logs`。
 - 卸载不会删除 eNSP、VirtualBox、虚拟磁盘或已注册的 VM。
 - 不要运行 HCL 官方安装器：它自带 VirtualBox 6.0.14，可能覆盖主机 7.2 驱动和 eNSP shim。
+- 驱动隔离基线保存在 `%ProgramData%\eNSP-VBox7-Bridge\driver-baseline.json`，仅修改托管服务的 `Start` 值，绝不触碰 VMware 服务、Hyper-V / VBS / HVCI、`MuMuRemoteService`、网卡桥接绑定与虚拟机磁盘，且绝不自动重启。
 
 ## 已知限制
 

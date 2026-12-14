@@ -109,6 +109,38 @@ try { $hv = Get-CimInstance Win32_ComputerSystem -ErrorAction Stop } catch {}
 $rows.Add((Show-Value 'Hypervisor present' $hv.HypervisorPresent))
 $rows.Add((Show-Value 'Firmware virtualization' $hv.VirtualizationFirmwareEnabled))
 
+$vboxKernelNames = @('VBoxSup', 'VBoxNetLwf', 'VBoxNetAdp', 'VBoxUSBMon')
+$vboxAllNames = @('VBoxSup', 'VBoxNetLwf', 'VBoxNetAdp', 'VBoxUSBMon', 'VBoxSDS')
+$vboxStarts = @()
+$vboxInstalled = 0
+$vboxKernelTotal = 0
+$vboxKernelRunning = 0
+foreach ($n in $vboxAllNames) {
+    $reg = Get-ItemProperty -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Services\$n" -Name 'Start' -ErrorAction SilentlyContinue
+    if ($null -ne $reg -and $null -ne $reg.Start) {
+        $vboxInstalled++
+        $vboxStarts += [string]$reg.Start
+        if ($vboxKernelNames -contains $n) {
+            $vboxKernelTotal++
+            $svc = Get-Service -Name $n -ErrorAction SilentlyContinue
+            if ($svc -and $svc.Status -eq 'Running') { $vboxKernelRunning++ }
+        }
+    } else {
+        $vboxStarts += '-'
+    }
+}
+$vboxDrvSummary = if ($vboxInstalled -eq 0) { 'Not installed' } else { '{0}/{1} running; Start={2}' -f $vboxKernelRunning, $vboxKernelTotal, ($vboxStarts -join ',') }
+$rows.Add((Show-Value 'VBox kernel drivers' $vboxDrvSummary))
+
+$mumuReg = Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Services\MuMuVMMDrv' -Name 'Start' -ErrorAction SilentlyContinue
+if ($null -ne $mumuReg -and $null -ne $mumuReg.Start) {
+    $mumuSvc = Get-Service -Name 'MuMuVMMDrv' -ErrorAction SilentlyContinue
+    $mumuState = if ($mumuSvc) { [string]$mumuSvc.Status } else { 'Stopped' }
+    $rows.Add((Show-Value 'MuMu kernel driver' ('{0}; Start={1}' -f $mumuState, $mumuReg.Start)))
+} else {
+    $rows.Add((Show-Value 'MuMu kernel driver' 'Not installed'))
+}
+
 # Emit "Key: Value" lines (not Format-Table) so the desktop bridge can
 # parse and translate every row reliably. Use Write-Output (stdout), not
 # Write-Host, because the bridge redirects stdout only.

@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Switch the machine-wide VirtualBox COM ProgIDs between MuMu Player and
     Oracle VirtualBox, with a complete, verifiable, reversible backup.
@@ -329,6 +329,25 @@ function Assert-OracleRegistration([string]$OracleDir) {
     }
 }
 
+function Assert-OracleDriverReady {
+    $reg = Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Services\VBoxSup' -Name 'Start' -ErrorAction SilentlyContinue
+    $svc = Get-Service -Name 'VBoxSup' -ErrorAction SilentlyContinue
+    if ($null -eq $reg -or $null -eq $reg.Start -or [int]$reg.Start -eq 4 -or -not $svc -or $svc.Status -ne 'Running') {
+        throw 'Oracle VirtualBox kernel drivers are disabled or not running. Enable VBox drivers in Driver Isolation and reboot first.'
+    }
+}
+
+function Test-MuMuDriverDisabledWarning {
+    $reg = Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Services\MuMuVMMDrv' -Name 'Start' -ErrorAction SilentlyContinue
+    if ($null -eq $reg -or $null -eq $reg.Start) { return $false }
+    $svc = Get-Service -Name 'MuMuVMMDrv' -ErrorAction SilentlyContinue
+    if ([int]$reg.Start -eq 4 -or -not $svc -or $svc.Status -ne 'Running') {
+        Write-Warning 'MuMu kernel driver (MuMuVMMDrv) is disabled or not running. Enable MuMu driver in Driver Isolation and reboot before launching MuMu emulator.'
+        return $true
+    }
+    return $false
+}
+
 function Stop-MuMuComServer {
     $processes = @(Get-Process -Name 'MuMuVMMSVC' -ErrorAction SilentlyContinue)
     foreach ($process in $processes) {
@@ -531,18 +550,24 @@ function Invoke-SetMode([string]$TargetMode) {
     Write-Host "Target mode: $TargetMode"
     Write-Host ''
 
+    if ($TargetMode -eq 'Oracle') {
+        Assert-OracleDriverReady
+    }
+
     $snapshot = New-BackupSnapshot -Purpose ("switch-{0}" -f $TargetMode)
     $script:ActiveBackup = $snapshot.Directory
     Write-Host "Backup: $($snapshot.Directory)"
     Write-Host ''
 
     $changed = 0
+    $mumuDriverDisabled = $false
     if ($TargetMode -eq 'MuMu') {
         Assert-MuMuRegistration
         foreach ($name in $ProgIdNames) {
             if (Set-ProgIdClsid $name $ProgIdTargets[$name].MuMu) { $changed++ }
         }
         if ($RestartMuMuService) { Restart-MuMuWindowsService }
+        $mumuDriverDisabled = Test-MuMuDriverDisabledWarning
     } else {
         $runningUi = @(Get-Process -Name 'MuMuNxMain', 'MuMuNxLauncher', 'MuMuPlayer' -ErrorAction SilentlyContinue)
         if ($runningUi.Count -gt 0) {
@@ -599,7 +624,18 @@ function Invoke-SetMode([string]$TargetMode) {
     if (-not $SkipComTest) {
         Write-Host ''
         Write-Host 'COM activation test (64-bit):'
-        $comResult = Assert-ComVersion $TargetMode
+        if ($TargetMode -eq 'Oracle') {
+            Assert-OracleDriverReady
+            $comResult = Assert-ComVersion $TargetMode
+        } elseif ($mumuDriverDisabled) {
+            try {
+                $comResult = Assert-ComVersion $TargetMode
+            } catch {
+                Write-Warning ("MuMu COM activation check skipped while MuMuVMMDrv is disabled: {0}" -f $_.Exception.Message)
+            }
+        } else {
+            $comResult = Assert-ComVersion $TargetMode
+        }
     } else {
         Write-Host 'COM activation test skipped (-SkipComTest).'
     }
@@ -744,7 +780,21 @@ function Invoke-RestoreMode {
     }
     if (-not $SkipComTest -and $modeAfter -in @('MuMu', 'Oracle')) {
         Write-Host 'COM activation test after restore:'
-        $null = Assert-ComVersion $modeAfter
+        if ($modeAfter -eq 'Oracle') {
+            Assert-OracleDriverReady
+            $null = Assert-ComVersion $modeAfter
+        } else {
+            $mumuDisabled = Test-MuMuDriverDisabledWarning
+            if ($mumuDisabled) {
+                try {
+                    $null = Assert-ComVersion $modeAfter
+                } catch {
+                    Write-Warning ("MuMu COM activation check skipped while MuMuVMMDrv is disabled: {0}" -f $_.Exception.Message)
+                }
+            } else {
+                $null = Assert-ComVersion $modeAfter
+            }
+        }
     }
     Write-Host 'Restore completed successfully.'
 }
